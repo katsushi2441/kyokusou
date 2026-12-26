@@ -88,7 +88,7 @@ footer{padding:26px 0 36px;text-align:center;font-size:13px;color:var(--mut)}foo
       <button class="btn cp" type="button" data-copy="<?= e($share . "\n" . $url . '#ref=copy-kyokusou') ?>">紹介文とURLをコピー</button>
       <span class="ok" hidden>コピーしました</span>
     </div>
-    <div class="btns"><a class="btn" href="kyokusou.php">デモを開く</a> <!--KAPP--></div>
+    <div class="btns"><a class="btn" href="kyokusou.php">デモを開く</a> <a class="btn xb" href="https://kappstore.exbridge.jp/app.php?id=2efb438cbcf0407d#ref=kyokusou-demo">導入版を見る</a></div>
     <p class="hint">架空の水処理会社と、旅館・銭湯・介護施設の見本が入っています。あなた専用で、2日で消えます。事務・巡回の担当・施設の人の3つの画面に切り替えられます。</p>
   </div>
   <img class="mascot" src="kyokusou-mascot.png" width="240" height="240" alt="Kurage のマスコット">
