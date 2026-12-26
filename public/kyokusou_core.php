@@ -63,9 +63,42 @@ const KY_TUB_SQL = 'SELECT t.*, s.name sname, s.basis, s.cl_lo scl_lo, s.cl_hi s
 /** 施設の一覧。施設の人には、自分の施設だけ。 */
 function ky_sites(string $w = "s.state = 'use'"): array { $o = ky_only(); return ky_all(KY_SITE_SQL . " WHERE ($w)" . ($o ? ' AND s.id = ' . $o : '') . ' ORDER BY c.kana, c.name, s.name'); }
 function ky_site(int $id): ?array { return $id && ky_can_site($id) ? ky_one(KY_SITE_SQL . ' WHERE s.id = ?', array($id)) : null; }
-function ky_tubs(int $site = 0, bool $live = false): array { $o = ky_only(); return ky_all(KY_TUB_SQL . ' WHERE 1=1' . ($site ? ' AND t.site_id = ' . $site : '') . ($o ? ' AND t.site_id = ' . $o : '') . ($live ? " AND t.state = 'use' AND s.state = 'use'" : '') . ' ORDER BY c.kana, s.name, t.site_id, t.sort, t.id'); }
+/** $live は、契約中の施設の、廃止していない設備。止めている設備も入る（止めているかは ky_stop で見る）。 */
+function ky_tubs(int $site = 0, bool $live = false): array { $o = ky_only(); return ky_all(KY_TUB_SQL . ' WHERE 1=1' . ($site ? ' AND t.site_id = ' . $site : '') . ($o ? ' AND t.site_id = ' . $o : '') . ($live ? " AND t.state <> 'end' AND s.state = 'use'" : '') . ' ORDER BY c.kana, s.name, t.site_id, t.sort, t.id'); }
 function ky_tub(int $id): ?array { $t = $id ? ky_one(KY_TUB_SQL . ' WHERE t.id = ?', array($id)) : null; return $t && ky_can_site((int)$t['site_id']) ? $t : null; }
 function ky_json(string $s): array { $a = json_decode($s, true); return is_array($a) ? $a : array(); }
+
+/* ================= 使用を止めている設備 ================= */
+/** 止めた期間。[始まり, 終わり('' は続いている), もと(tub=設備の状態 act=対応の記録), 対応の id]。設備の状態と、対応に入れた「使用を止めた日・始めた日」の両方を見る。 */
+function ky_stops(array $t): array
+{
+    $id = (int)$t['id']; $o = array(); foreach (ky_all("SELECT id, stop_on, reopen_on, state, done_on FROM acts WHERE tub_id = ? AND stop_on <> ''", array($id)) as $a) $o[] = array($a['stop_on'], $a['reopen_on'] !== '' ? $a['reopen_on'] : ($a['state'] === 'done' ? $a['done_on'] : ''), 'act', (int)$a['id']);
+    foreach (ky_all('SELECT from_on, to_on FROM stops WHERE tub_id = ?', array($id)) as $s) $o[] = array($s['from_on'], $s['to_on'], 'tub', 0); if ($t['state'] === 'stop') $o[] = array($t['state_on'], '', 'tub', 0); sort($o); return $o;
+}
+/** その日に止めているか。止めた日は止めている側、始めた日は使っている側。止めているなら、いちばん前の期間を返す。期限・測定・集計・報告書・CSV・AI の窓口は、すべてこの関数で見る。 */
+function ky_stop(array $t, string $d = '', ?array $ps = null): ?array { $d = $d ?: ky_today(); if ($t['state'] === 'end') return null; foreach ($ps ?? ky_stops($t) as $p) if ($p[0] <= $d && ($p[1] === '' || $d < $p[1])) return $p; return null; }
+function ky_stop_text(array $p): string { return '止めている（' . ($p[0] !== '' ? $p[0] . ' から' : '止めた日が未確認') . '）'; }
+/** いまの状態。[色, 言葉]。 */
+function ky_state_now(array $t): array { return ($p = ky_stop($t)) ? array('gray', ky_stop_text($p)) : array($t['state'] === 'use' ? 'ok' : 'gray', ky_states()[$t['state']] . ($t['state_on'] !== '' ? ' ' . $t['state_on'] : '')); }
+/** 使用を始めたあと、止めていた間のことをまだ確かめていない期間。確かめたら null。 */
+function ky_back(array $t): ?array
+{
+    if ($t['state'] !== 'use' || ky_stop($t)) return null; $z = null; foreach (ky_stops($t) as $p) if ($p[1] !== '' && $p[1] <= ky_today() && ($z === null || $p[1] >= $z[1])) $z = $p;
+    return $z === null || ky_one('SELECT id FROM backs WHERE tub_id = ? AND from_on = ? AND to_on = ?', array((int)$t['id'], $z[0], $z[1])) ? null : $z;
+}
+/** いま期限を過ぎているもの（止めている設備では、使っているとみて数える）。[見出し, 期限, 止めている間に来た期限か]。 */
+function ky_stop_over(array $t, array $p): array
+{
+    $o = array(); $add = function (string $l, array $d) use (&$o, $p) { if ($d['st'] === 'over') $o[] = array($l, $d['date'], $d['date'] >= $p[0]); }; $add('水質検査', ky_test_due($t, true)); foreach (ky_plans($t) as $k => $e) $add(ky_tasks()[$k]['t'], ky_task_due($t, $k, $e, true)); return $o;
+}
+/** 再開の前に確かめること。[すること, もと, 記録('' はまだ無い)]。止めた日から始めた日までの記録を探す。換水だけの記録は、しかたに消毒と書いてあるときだけ、消毒の記録とみる。 */
+function ky_reopen(array $t, array $p): array
+{
+    if (ky_hold((int)$t['site_id'])) return array(array('「患者・疑いの発生」の対応中：保健所の指示を受けるまで、換水・清掃・消毒をしない', '公衆浴場の要領 IV 4・旅館業の要領 III 21(4)', ''));   // 消毒を先に出さない
+    $o = array(); $id = (int)$t['id']; $end = $p[1] !== '' ? $p[1] : ky_today(); $job = function (array $ks) use ($id, $p, $end): string { if (!$ks) return ''; $r = ky_one('SELECT task, done_on FROM jobs WHERE tub_id = ? AND done_on >= ? AND done_on <= ? AND task IN (' . implode(',', array_fill(0, count($ks), '?')) . ") AND (task <> 'kansui' OR how LIKE '%消毒%' OR how LIKE '%塩素%') ORDER BY done_on DESC, id DESC LIMIT 1", array_merge(array($id, $p[0], $end), $ks)); return $r ? $r['done_on'] . '　' . ky_tasks()[$r['task']]['t'] : ''; };
+    foreach (ky_all("SELECT * FROM acts WHERE tub_id = ? AND kind IN ('legi', 'patient') AND (state = 'open' OR (stop_on <> '' AND stop_on >= ?)) ORDER BY id", array($id, $p[0])) as $a) $o[] = array('「' . ky_act_kinds()[$a['kind']][0] . '」の対応：保健所の指示を先にする', '要領・手引き。自治体の決まり', $a['release_on'] !== '' ? $a['release_on'] . '　指示を受けた' : '');
+    foreach (ky_reopen_rows() as $k => $x) { if (!$x['on']($t)) continue; if ($k === 'legi') { $r = ky_one("SELECT * FROM tests WHERE tub_id = ? AND status = '' AND state = 'done' AND legi <> '' AND sampled_on >= ? AND sampled_on <= ? ORDER BY sampled_on DESC, id DESC LIMIT 1", array($id, $p[0], $end)); $e = $r && $r['legi'] === 'nd' ? $r['sampled_on'] . '　採水・不検出' : ''; } else $e = $job($k === 'bio' ? array('haikan') : array_keys(array_filter(ky_tasks(), fn($z) => $z['dis'] && $z['on']($t)))); $o[] = array($x['t'], $x['b'], $e); } return $o;
+}
 
 /* ================= 測定（残留塩素・温度） ================= */
 /** この設備で見る範囲。[下限, 上限, もと, 何を測るか(cl|temp|'')]。 */
@@ -87,13 +120,13 @@ function ky_meas_st(array $m, string $what): string
 function ky_meas_label(string $st): array { return array('low' => array('ng', '下回った'), 'high' => array('near', '上回った'), 'ok' => array('ok', '範囲のなか'), 'norange' => array('unknown', '範囲が未設定'), 'why' => array('unknown', '測らなかった'), 'off' => array('gray', '休み'), 'none' => array('gray', '値のみ'))[$st]; }
 /** 残留塩素を毎日測る設備か。消毒の方法が未確認の浴槽も、測る側に入れる。 */
 function ky_needs_cl(array $t): bool { return $t['kind'] === 'tub' && !in_array($t['disinfect'], array('other', 'none'), true); }
-/** その日の測定のようす。st=ok|short|none|off|na。 */
+/** その日の測定のようす。st=ok|short|none|off|why|stop|na。 */
 function ky_day(array $t, string $d): array
 {
     $ms = ky_all('SELECT * FROM meas WHERE tub_id = ? AND done_on = ? ORDER BY done_at, id', array((int)$t['id'], $d)); $w = ky_range($t)[3]; $n = 0; $bad = 0; $off = false; $why = false;
     foreach ($ms as $m) { $s = ky_meas_st($m, $w); if ($s === 'off') $off = true; elseif ($s === 'why') $why = true; elseif ($m[$w === 'temp' ? 'temp' : 'cl'] !== '') $n++; if ($s === 'low' || $s === 'high') $bad++; }
-    $need = (int)$t['times']; $st = !ky_needs_cl($t) ? 'na' : ($n && ($n >= $need) ? 'ok' : ($n ? 'short' : ($off ? 'off' : ($why ? 'why' : 'none'))));
-    return array('st' => $st, 'n' => $n, 'need' => $need, 'bad' => $bad, 'rows' => $ms, 'text' => array('ok' => $n . ' 回測った', 'short' => $n . ' / ' . $need . ' 回', 'none' => 'まだ測っていない', 'off' => '休み', 'why' => '測らなかった（理由あり）', 'na' => '残留塩素の測定なし')[$st]);
+    $need = (int)$t['times']; $st = !ky_needs_cl($t) ? 'na' : (ky_stop($t, $d) ? ($n ? 'ok' : 'stop') : ($n && ($n >= $need) ? 'ok' : ($n ? 'short' : ($off ? 'off' : ($why ? 'why' : 'none')))));
+    return array('st' => $st, 'n' => $n, 'need' => $need, 'bad' => $bad, 'rows' => $ms, 'text' => array('ok' => $n . ' 回測った', 'short' => $n . ' / ' . $need . ' 回', 'none' => 'まだ測っていない', 'off' => '休み', 'why' => '測らなかった（理由あり）', 'stop' => '止めている', 'na' => '残留塩素の測定なし')[$st]);
 }
 /** 測定を入れる・直すときの確かめ。範囲から外れていたら、したことを書いてもらう。 */
 function ky_check_meas(array $v, array $t): string
@@ -120,11 +153,11 @@ function ky_sync_meas(int $mid): void
 /** この設備の作業。[作業 => 間隔の値('' は施設で未設定, 'off' はしない)]。plans に入れた値を先に使う。 */
 function ky_plans(array $t): array { $p = ky_json((string)$t['plans']); $o = array(); foreach (ky_tasks() as $k => $x) if ($x['on']($t)) $o[$k] = isset($p[$k]) && ($p[$k] === 'off' || isset(ky_every()[$p[$k]])) ? $p[$k] : ky_task_default($t, $k); return $o; }
 function ky_is_off(int $tid, string $d): bool { return ky_one('SELECT id FROM meas WHERE tub_id = ? AND off = 1 AND done_on = ?', array($tid, $d)) !== null; }
-/** 作業の期限。st=over|near|ok|unknown|na。休業日の分は、日の間隔の期限を先へ送る。 */
-function ky_task_due(array $t, string $task, string $e): array
+/** 作業の期限。st=over|near|ok|unknown|stop|na。休業日の分は、日の間隔の期限を先へ送る。$as_use は、止めていないとみて数える。 */
+function ky_task_due(array $t, string $task, string $e, bool $as_use = false): array
 {
     $last = (string)(ky_one('SELECT MAX(done_on) d FROM jobs WHERE tub_id = ? AND task = ?', array((int)$t['id'], $task))['d'] ?? ''); if ($e === 'off') return array('st' => 'na', 'date' => '', 'last' => $last, 'why' => 'この設備ではしない');
-    if ($t['state'] !== 'use' || ($t['sstate'] ?? 'use') !== 'use') return array('st' => 'na', 'date' => '', 'last' => $last, 'why' => ky_states()[$t['state']]);
+    if ($t['state'] === 'end' || ($t['sstate'] ?? 'use') !== 'use') return array('st' => 'na', 'date' => '', 'last' => $last, 'why' => $t['state'] === 'end' ? ky_states()['end'] : '契約が終わった施設'); if (!$as_use && ($p = ky_stop($t))) return array('st' => 'stop', 'date' => '', 'last' => $last, 'why' => ky_stop_text($p));
     if ($e === '') return array('st' => 'unknown', 'date' => '', 'last' => $last, 'why' => '間隔が未設定（要領に数が無い）'); $x = ky_every()[$e]; if ($last === '') return array('st' => 'unknown', 'date' => '', 'last' => '', 'why' => $x[0] . '・記録がまだ無い');
     $d = $x[1] === 'd' ? ky_add_days($last, $x[2]) : ky_add_months($last, $x[2]); $now = ky_today(); if ($x[1] === 'd') for ($i = 0; $i < 400 && $d < $now && ky_is_off((int)$t['id'], $d); $i++) $d = ky_add_days($d, 1);
     $n = ky_days($now, $d); return array('st' => $n < 0 ? 'over' : ($n === 0 || ($x[1] === 'm' && $n <= ky_soon('task')) || ($x[1] === 'd' && $x[2] > 3 && $n <= 1) ? 'near' : 'ok'), 'date' => $d, 'last' => $last, 'why' => $x[0] . '・前は ' . $last);
@@ -139,10 +172,10 @@ function ky_today_tasks(array $t, string $day): array
 /* ================= 水質検査 ================= */
 function ky_test_every(array $t): array { if ($t['test_every'] === 'off') return array(-1, 'この設備は検査しない'); return $t['test_every'] !== '' ? array((int)$t['test_every'], ((int)$t['test_every'] === 12 ? '1年' : $t['test_every'] . 'か月') . 'に1回（施設で決めた間隔）') : ky_test_default($t); }
 /** 次の検査の期限。採水した日から数える。レジオネラ属菌の入っていない検査（濁度だけなど）では進めない。 */
-function ky_test_due(array $t): array
+function ky_test_due(array $t, bool $as_use = false): array
 {
     [$m, $l] = ky_test_every($t); $r = ky_one("SELECT * FROM tests WHERE tub_id = ? AND status = '' AND (state = 'wait' OR legi <> '') ORDER BY sampled_on DESC, id DESC LIMIT 1", array((int)$t['id'])); $last = (string)($r['sampled_on'] ?? '');
-    if ($t['state'] !== 'use' || ($t['sstate'] ?? 'use') !== 'use') return array('st' => 'na', 'date' => '', 'last' => $last, 'why' => ky_states()[$t['state']]); if ($m < 0) return array('st' => 'na', 'date' => '', 'last' => $last, 'why' => $l); if ($m === 0) return array('st' => 'unknown', 'date' => '', 'last' => $last, 'why' => $l);
+    if ($t['state'] === 'end' || ($t['sstate'] ?? 'use') !== 'use') return array('st' => 'na', 'date' => '', 'last' => $last, 'why' => $t['state'] === 'end' ? ky_states()['end'] : '契約が終わった施設'); if ($m < 0) return array('st' => 'na', 'date' => '', 'last' => $last, 'why' => $l); if (!$as_use && ($p = ky_stop($t))) return array('st' => 'stop', 'date' => '', 'last' => $last, 'why' => ky_stop_text($p)); if ($m === 0) return array('st' => 'unknown', 'date' => '', 'last' => $last, 'why' => $l);
     $d = $last !== '' ? ky_add_months($last, $m) : (string)$t['test_start']; if ($d === '') return array('st' => 'unknown', 'date' => '', 'last' => '', 'why' => $l . '・検査の記録がまだ無い');
     $n = ky_days(ky_today(), $d); return array('st' => $n < 0 ? 'over' : ($n <= ky_soon('test') ? 'near' : 'ok'), 'date' => $d, 'last' => $last, 'why' => $l . '・' . ($last !== '' ? '前の採水 ' . $last . ($r['state'] === 'wait' ? '（結果待ち）' : '') : '最初の検査'));
 }
@@ -205,6 +238,7 @@ function ky_check_act(array $v, array $a): string
     if ($v['state'] === 'done') {
         if ($v['done_on'] === '' || trim($v['result']) === '' || trim($v['cause']) === '') return '「終わった」にするには、終わった日・原因・したことの3つを入れてください。';
         if (in_array($v['kind'], array('patient', 'legi'), true) && ($v['health_on'] === '' || trim($v['health_say']) === '')) return ky_act_kinds()[$v['kind']][0] . 'の対応を終えるには、保健所に連絡した日と、保健所の指示の両方が要ります。';
+        if ($v['stop_on'] !== '' && $v['reopen_on'] === '' && ($u = (int)($a['tub_id'] ?? 0) ? ky_get('tubs', (int)$a['tub_id']) : null) && $u['state'] === 'use') return '使用を止めた日が入っていて、使用を始めた日がまだありません。始めた日を入れるか、まだ止めているなら、先に設備の状態を「止めている」にしてください。';
         if ($v['kind'] === 'patient' && $v['release_on'] === '') return '患者・疑いの発生の対応を終えるには、次の作業・再開の指示を受けた日が要ります。';
         if (!in_array($v['kind'], array('patient', 'other'), true) && ky_act_back($v + $a) === '' && trim($v['why']) === '') return array('legi' => '消毒のあとの再検査で、不検出を確かめた記録がまだありません。', 'test' => '基準のなかに戻った再検査の記録がまだありません。')[$v['kind']] ?? '範囲のなかに戻った測定の記録がまだありません。'; 
     } elseif ($v['done_on'] !== '') return '終わった日が入っています。「いま」を「終わった」にしてください。';
@@ -219,12 +253,12 @@ function ky_month(int $site, string $ym): array
 {
     $a = $ym . '-01'; $b = ky_month_end($a); $end = min($b, ky_today()); $o = array('from' => $a, 'to' => $b, 'end' => $end, 'tubs' => array(), 'report' => ky_one('SELECT * FROM reports WHERE site_id = ? AND ym = ?', array($site, $ym)), 'acts' => array(), 'low' => 0, 'high' => 0, 'miss' => 0, 'short' => 0, 'n' => 0);
     foreach (ky_tubs($site) as $t) {
-        if ($t['state'] === 'end' && ($t['state_on'] === '' || $t['state_on'] < $a)) continue; $w = ky_range($t)[3]; $x = array('t' => $t, 'w' => $w, 'n' => 0, 'days' => 0, 'miss' => array(), 'short' => array(), 'off' => 0, 'why' => 0, 'low' => 0, 'high' => 0, 'min' => null, 'max' => null, 'by' => array());
+        if ($t['state'] === 'end' && ($t['state_on'] === '' || $t['state_on'] < $a)) continue; $w = ky_range($t)[3]; $x = array('t' => $t, 'w' => $w, 'n' => 0, 'days' => 0, 'miss' => array(), 'short' => array(), 'stop' => array(), 'off' => 0, 'why' => 0, 'low' => 0, 'high' => 0, 'min' => null, 'max' => null, 'by' => array());
         foreach (ky_all('SELECT * FROM meas WHERE tub_id = ? AND done_on BETWEEN ? AND ? ORDER BY done_on, done_at, id', array((int)$t['id'], $a, $b)) as $m) $x['by'][$m['done_on']][] = $m;
         $first = (string)(ky_one('SELECT MIN(done_on) d FROM meas WHERE tub_id = ?', array((int)$t['id']))['d'] ?? '');
-        for ($d = $a; $d <= $end; $d = ky_add_days($d, 1)) {
+        $ps = ky_stops($t); for ($d = $a; $d <= $end; $d = ky_add_days($d, 1)) {
             $c = 0; $off = false; $why = false; foreach ($x['by'][$d] ?? array() as $m) { $s = ky_meas_st($m, $w); if ($s === 'off') { $off = true; continue; } if ($s === 'why') { $why = true; continue; } $z = $w === 'temp' ? $m['temp'] : $m['cl']; if ($z === '') continue; $c++; if ($s === 'low') $x['low']++; if ($s === 'high') $x['high']++; $x['min'] = $x['min'] === null ? (float)$z : min($x['min'], (float)$z); $x['max'] = $x['max'] === null ? (float)$z : max($x['max'], (float)$z); }
-            $x['n'] += $c; if ($c) $x['days']++; if ($off) $x['off']++; elseif (!$c && $why) $x['why']++; elseif (ky_needs_cl($t) && $first !== '' && $d >= $first && !($t['state'] !== 'use' && $t['state_on'] !== '' && $d >= $t['state_on'])) { if (!$c) $x['miss'][] = $d; elseif ($c < (int)$t['times']) $x['short'][] = $d; }
+            $x['n'] += $c; if ($c) $x['days']++; if ($off) $x['off']++; elseif (ky_stop($t, $d, $ps)) $x['stop'][] = $d; elseif (!$c && $why) $x['why']++; elseif (ky_needs_cl($t) && $first !== '' && $d >= $first && !($t['state'] === 'end' && $t['state_on'] !== '' && $d >= $t['state_on'])) { if (!$c) $x['miss'][] = $d; elseif ($c < (int)$t['times']) $x['short'][] = $d; }
         }
         $x['jobs'] = array(); foreach (ky_plans($t) as $k => $e) $x['jobs'][$k] = array('every' => $e, 'days' => array_column(ky_all('SELECT DISTINCT done_on FROM jobs WHERE tub_id = ? AND task = ? AND done_on BETWEEN ? AND ? ORDER BY done_on', array((int)$t['id'], $k, $a, $b)), 'done_on'), 'due' => ky_task_due($t, $k, $e));
         $x['tests'] = ky_all("SELECT * FROM tests WHERE tub_id = ? AND status = '' AND (sampled_on BETWEEN ? AND ? OR reported_on BETWEEN ? AND ?) ORDER BY sampled_on, id", array((int)$t['id'], $a, $b, $a, $b)); $x['due'] = ky_test_due($t); foreach (array('low', 'high', 'n') as $k) $o[$k] += $x[$k]; $o['miss'] += count($x['miss']); $o['short'] += count($x['short']); $o['tubs'][] = $x;
@@ -235,8 +269,8 @@ function ky_report_save(int $site, string $ym, array $v): void { $r = ky_one('SE
 /** 施設ごとの、いまのようす。 */
 function ky_site_stat(int $site): array
 {
-    $o = array('tubs' => 0, 'cl' => 0, 'left' => 0, 'over' => 0, 'near' => 0, 'unknown' => 0, 'task' => 0, 'acts' => 0); $d = ky_today();
-    foreach (ky_tubs($site, true) as $t) { $o['tubs']++; if (ky_needs_cl($t)) { $o['cl']++; if (in_array(ky_day($t, $d)['st'], array('none', 'short'), true)) $o['left']++; } $s = ky_test_due($t)['st']; if (isset($o[$s])) $o[$s]++; foreach (ky_plans($t) as $k => $e) if (ky_task_due($t, $k, $e)['st'] === 'over') $o['task']++; }
+    $o = array('tubs' => 0, 'stop' => 0, 'back' => 0, 'cl' => 0, 'left' => 0, 'over' => 0, 'near' => 0, 'unknown' => 0, 'task' => 0, 'acts' => 0); $d = ky_today();
+    foreach (ky_tubs($site, true) as $t) { if (ky_stop($t)) { $o['stop']++; continue; } $o['tubs']++; if (ky_back($t)) $o['back']++; if (ky_needs_cl($t)) { $o['cl']++; if (in_array(ky_day($t, $d)['st'], array('none', 'short'), true)) $o['left']++; } $s = ky_test_due($t)['st']; if (isset($o[$s])) $o[$s]++; foreach (ky_plans($t) as $k => $e) if (ky_task_due($t, $k, $e)['st'] === 'over') $o['task']++; }
     $o['acts'] = ky_count("SELECT COUNT(*) FROM acts WHERE site_id = ? AND state = 'open'", array($site)); return $o;
 }
 /** 条例を確かめたか。''（確かめた）か、知らせる言葉。 */

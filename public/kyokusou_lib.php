@@ -107,10 +107,13 @@ function ky_db(): PDO
     ky_ensure_table($db, 'tests', ky_spec('test'), "tub_id INTEGER NOT NULL REFERENCES tubs(id), status TEXT NOT NULL DEFAULT '', draft_by TEXT NOT NULL DEFAULT '', once TEXT UNIQUE");
     ky_ensure_table($db, 'acts', ky_spec('act'), "site_id INTEGER NOT NULL REFERENCES sites(id), tub_id INTEGER, meas_id INTEGER, test_id INTEGER, steps TEXT NOT NULL DEFAULT '{}', once TEXT UNIQUE");
     $db->exec("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, site_id INTEGER NOT NULL REFERENCES sites(id), ym TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '', draft TEXT NOT NULL DEFAULT '', draft_by TEXT NOT NULL DEFAULT '', sent_on TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT, UNIQUE(site_id, ym))");
+    // 止めていた期間（設備の状態を「使っている」に戻したときに残す）と、使用を始めたあとに確かめた記録
+    $db->exec("CREATE TABLE IF NOT EXISTS stops (id INTEGER PRIMARY KEY AUTOINCREMENT, tub_id INTEGER NOT NULL REFERENCES tubs(id), from_on TEXT NOT NULL, to_on TEXT NOT NULL, person TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT)");
+    $db->exec("CREATE TABLE IF NOT EXISTS backs (id INTEGER PRIMARY KEY AUTOINCREMENT, tub_id INTEGER NOT NULL REFERENCES tubs(id), from_on TEXT NOT NULL, to_on TEXT NOT NULL, person TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT)");
     // 直した・消した記録。いつ・誰が・前の中身・理由
     $db->exec("CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY AUTOINCREMENT, site_id INTEGER NOT NULL, tab TEXT NOT NULL, row_id INTEGER NOT NULL, what TEXT NOT NULL, before TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', person TEXT NOT NULL DEFAULT '', created_at TEXT, updated_at TEXT)");
     $db->exec("CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, owner_id INTEGER NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, caption TEXT NOT NULL DEFAULT '', pub INTEGER NOT NULL DEFAULT 0, created_at TEXT, updated_at TEXT)");
-    $db->exec('CREATE UNIQUE INDEX IF NOT EXISTS t_name ON tubs(site_id, name); CREATE INDEX IF NOT EXISTS s_c ON sites(client_id); CREATE INDEX IF NOT EXISTS m_t ON meas(tub_id, done_on); CREATE INDEX IF NOT EXISTS j_t ON jobs(tub_id, task, done_on); CREATE INDEX IF NOT EXISTS e_t ON tests(tub_id, sampled_on); CREATE INDEX IF NOT EXISTS a_s ON acts(site_id, state); CREATE INDEX IF NOT EXISTS f_o ON files(owner, owner_id); CREATE INDEX IF NOT EXISTS l_r ON logs(tab, row_id)');
+    $db->exec('CREATE UNIQUE INDEX IF NOT EXISTS t_name ON tubs(site_id, name); CREATE INDEX IF NOT EXISTS s_c ON sites(client_id); CREATE INDEX IF NOT EXISTS m_t ON meas(tub_id, done_on); CREATE INDEX IF NOT EXISTS j_t ON jobs(tub_id, task, done_on); CREATE INDEX IF NOT EXISTS e_t ON tests(tub_id, sampled_on); CREATE INDEX IF NOT EXISTS a_s ON acts(site_id, state); CREATE INDEX IF NOT EXISTS f_o ON files(owner, owner_id); CREATE INDEX IF NOT EXISTS l_r ON logs(tab, row_id); CREATE INDEX IF NOT EXISTS p_t ON stops(tub_id); CREATE INDEX IF NOT EXISTS b_t ON backs(tub_id); CREATE INDEX IF NOT EXISTS a_t ON acts(tub_id)');
     if ($new && KY_DEMO) ky_demo_seed($db);
     if (KY_DEMO) @touch(ky_dir());
     return $db;
@@ -256,12 +259,12 @@ function ky_flash(?string $s = null): string { if ($s !== null) { $_SESSION['ky_
 /** 期限の文字（画面と印刷の両方で使う）。分からないものは「未確認」。 */
 function ky_due_text(array $d): string
 {
-    if ($d['st'] === 'unknown') return '未確認'; if ($d['st'] === 'na') return $d['why'];
+    if ($d['st'] === 'unknown') return '未確認'; if (in_array($d['st'], array('na', 'stop'), true)) return $d['why'];
     $n = ky_days(ky_today(), $d['date']); return $d['date'] . '（' . ($n < 0 ? -$n . '日過ぎた' : 'あと' . $n . '日') . '）';
 }
 function ky_due_cell(array $d): string
 {
-    if ($d['st'] === 'na') return ky_tag('gray', $d['why']); $why = '<br><span class="mut">' . h($d['why']) . '</span>'; if ($d['st'] === 'unknown') return ky_tag('unknown', '未確認') . $why;
+    if (in_array($d['st'], array('na', 'stop'), true)) return ky_tag('gray', $d['why']); $why = '<br><span class="mut">' . h($d['why']) . '</span>'; if ($d['st'] === 'unknown') return ky_tag('unknown', '未確認') . $why;
     $n = ky_days(ky_today(), $d['date']); return '<b class="nw">' . h($d['date']) . '</b> ' . ky_tag($d['st'], $n < 0 ? -$n . '日過ぎた' : 'あと' . $n . '日') . $why;
 }
 function ky_u_na(string $x): string { return $x !== '' ? h($x) : ky_tag('unknown', '未確認'); }
