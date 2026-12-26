@@ -1,0 +1,15 @@
+<?php
+/** Kurage 浴槽水質台帳 の設定。このファイルを kyokusou_config.php という名前で、kyokusou.php と同じ場所に置く。 */
+define('KY_ORG_NAME', '株式会社サンプル水処理');          // 画面と報告書に出す会社の名前
+define('KY_ORG_TEL', '');                               // 報告書と、施設の人の画面に出す電話番号
+define('KY_ORG_NOTE', '');                              // 報告書に出す許可・資格など（書いたとおりに出す。空なら出さない）
+define('KY_SETUP_PASS', '');                            // 最初の1人を登録するときだけ使う合言葉。長いものを決めて書く。登録が済んだら消してよい
+
+// AI（MCP）の窓口。空なら窓口は閉じている（docs/02_ai_mcp.md）
+define('KY_API_TOKEN', '');
+// 写真・PDF の1ファイルの大きさの上限（MB）。サーバーの upload_max_filesize と post_max_size もあわせて確かめる
+define('KY_FILE_MAX_MB', 10);
+// 画面の色（初めは #1f7a8c）
+// define('KY_BRAND_COLOR', '#1f7a8c');
+// データの置き場（初めは kyokusou.php と同じ場所の kyokusou_data/。公開フォルダの外に置けるなら、そのほうが安全）
+// define('KY_DATA_DIR', __DIR__ . '/kyokusou_data');

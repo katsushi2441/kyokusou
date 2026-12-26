@@ -1,0 +1,6 @@
+outputs/
+*.sqlite
+kyokusou_data/
+public/kyokusou_config.php
+__pycache__/
+.env
