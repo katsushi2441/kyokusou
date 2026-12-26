@@ -45,5 +45,7 @@ function ky_demo_seed_run(PDO $db): void
     // 見本苑：始めたばかり。条例も、測る回数も、機械浴槽の消毒の方法も、まだ確かめていない
     foreach (array(6, 5, 3, 2) as $i) { $m($e1, $D(-$i), '10:00', '0.4', '40', array('user_id' => 2, 'person' => '見本 二郎')); $j($e1, 'kansui', $D(-$i), '', 2); } $E($e1, $M(-14), ky_add_days($M(-14), 12));
     ky_insert('tests', array('tub_id' => $e1, 'state' => 'done', 'status' => 'draft', 'draft_by' => 'AI の窓口', 'sampled_on' => $D(-20), 'reported_on' => $D(-9), 'lab' => '見本検査センター（架空）', 'legi' => 'nd', 'coli' => 'nd', 'remark' => '成績書の写しから作った下書き。濁度と有機物は、写しで読めないので空けています。'));
-    $ym = substr($D(-28), 0, 7); ky_report_save($s1, $ym, array('draft' => '露天風呂で残留塩素が範囲を下回った日がありました。雨のあとに下がりやすいため、注入の設定を見直しています。測っていない日と、次の検査の期限は、表のとおりです。', 'draft_by' => 'AI の窓口')); $db->commit(); $P('site', $s1, 'pipe', '循環配管の系統図（見本）'); $P('tub', $a3, 'tub', '採水する場所');
+    $ym = substr($D(-28), 0, 7); $bad = ky_all("SELECT t.name, m.done_on, m.cl, CASE WHEN CAST(m.cl AS REAL) < CAST(m.lo AS REAL) THEN '下' ELSE '上' END w FROM meas m JOIN tubs t ON t.id = m.tub_id WHERE t.site_id = ? AND t.kind = 'tub' AND m.cl <> '' AND m.done_on LIKE ? AND (CAST(m.cl AS REAL) < CAST(m.lo AS REAL) OR CAST(m.cl AS REAL) > CAST(m.hi AS REAL)) ORDER BY m.done_on", array($s1, $ym . '%'));
+    $dr = ($bad ? implode('', array_map(fn($b) => $b['name'] . 'で、' . (int)substr($b['done_on'], 8) . '日に、残留塩素が範囲を' . $b['w'] . '回りました（' . $b['cl'] . 'mg/L）。', $bad)) . 'そのときにしたことは、対応の表のとおりです。' : '残留塩素の測定は、すべて決めた範囲のなかでした。') . '測っていない日と、次の検査の期限は、表のとおりです。';   // 記録に無いことを書かない
+    ky_report_save($s1, $ym, array('draft' => $dr, 'draft_by' => 'AI の窓口')); $db->commit(); $P('site', $s1, 'pipe', '循環配管の系統図（見本）'); $P('tub', $a3, 'tub', '採水する場所');
 }
